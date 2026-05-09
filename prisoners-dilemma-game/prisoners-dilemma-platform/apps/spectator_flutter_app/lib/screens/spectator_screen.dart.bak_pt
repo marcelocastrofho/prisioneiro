@@ -1,0 +1,120 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../models/match_state.dart';
+import '../services/api_service.dart';
+import '../widgets/payoff_matrix.dart';
+
+class SpectatorScreen extends StatefulWidget {
+  const SpectatorScreen({super.key});
+
+  @override
+  State<SpectatorScreen> createState() => _SpectatorScreenState();
+}
+
+class _SpectatorScreenState extends State<SpectatorScreen> {
+  final _codeCtrl = TextEditingController();
+  final String apiBaseUrl = const String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'http://localhost:8080',
+  );
+
+  Timer? _timer;
+  MatchStateModel? _match;
+  String? _error;
+  bool _loading = false;
+
+  Future<void> _refresh() async {
+    final code = _codeCtrl.text.trim().toUpperCase();
+    if (code.isEmpty) return;
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final service = ApiService(apiBaseUrl);
+      final data = await service.getMatchState(code);
+      setState(() => _match = data);
+    } catch (e) {
+      setState(() => _error = e.toString());
+    } finally {
+      setState(() => _loading = false);
+    }
+  }
+
+  void _startWatching() {
+    _timer?.cancel();
+    _refresh();
+    _timer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p1 = _match?.players.isNotEmpty == true ? _match!.players[0] : 'p1';
+    final p2 = _match?.players.length == 2 ? _match!.players[1] : 'p2';
+
+    final moveP1 = _match?.moves[p1];
+    final moveP2 = _match?.moves[p2];
+
+    String probable = 'Aguardando jogadas...';
+    if (moveP1 != null && moveP2 != null) {
+      probable = 'Resultado fechado: ${_match?.result}';
+    } else if (moveP1 != null && moveP2 == null) {
+      probable = 'P1 já jogou ($moveP1). Resultado depende da jogada de P2.';
+    } else if (moveP2 != null && moveP1 == null) {
+      probable = 'P2 já jogou ($moveP2). Resultado depende da jogada de P1.';
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Acompanhar Partida')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: ListView(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _codeCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Código da partida',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                FilledButton(
+                  onPressed: _startWatching,
+                  child: const Text('Acompanhar'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            if (_loading) const LinearProgressIndicator(),
+            if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+            if (_match != null) ...[
+              Text('Status: ${_match!.status}', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              Text('Jogadores: ${_match!.players.join(' vs ')}'),
+              const SizedBox(height: 12),
+              Text('Escolha $p1: ${moveP1 ?? "-"}'),
+              Text('Escolha $p2: ${moveP2 ?? "-"}'),
+              const SizedBox(height: 12),
+              Text(probable),
+              const SizedBox(height: 20),
+              PayoffMatrix(moveP1: moveP1, moveP2: moveP2),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

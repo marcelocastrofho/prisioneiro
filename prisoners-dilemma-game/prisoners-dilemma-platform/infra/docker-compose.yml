@@ -1,0 +1,52 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: prisoners_dilemma
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - game_net
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/prisoners_dilemma
+      PORT: 8080
+    networks:
+      - game_net
+
+  admin_app:
+    build:
+      context: ../apps/admin_flutter_app
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - game_net
+
+  player_app:
+    build:
+      context: ../apps/player_flutter_app
+      dockerfile: Dockerfile
+    ports:
+      - "3001:80"
+    depends_on:
+      - backend
+    networks:
+      - game_net
+
+volumes:
+  db_data:
+
+networks:
+  game_net:

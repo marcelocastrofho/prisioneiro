@@ -1,0 +1,29 @@
+{
+  "name": "prisoners-dilemma-backend",
+  "version": "1.0.0",
+  "description": "Backend for the Prisoner's Dilemma game platform",
+  "main": "src/app.ts",
+  "scripts": {
+    "start": "ts-node src/app.ts",
+    "build": "tsc",
+    "test": "jest"
+  },
+  "dependencies": {
+    "express": "^4.17.1",
+    "socket.io": "^4.0.0",
+    "typescript": "^4.0.0",
+    "dotenv": "^8.2.0",
+    "cors": "^2.8.5"
+  },
+  "devDependencies": {
+    "ts-node": "^9.0.0",
+    "jest": "^26.0.0",
+    "supertest": "^6.0.0",
+    "@types/jest": "^26.0.0",
+    "@types/node": "^14.0.0",
+    "@types/supertest": "^2.0.0"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}

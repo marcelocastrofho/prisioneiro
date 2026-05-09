@@ -1,0 +1,368 @@
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
+import 'package:socket_io_client/socket_io_client.dart' as io;
+
+const String API_URL = 'http://localhost:8080';
+
+void main() {
+  runApp(const PlayerApp());
+}
+
+class PlayerApp extends StatelessWidget {
+  const PlayerApp({Key? key}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Player App',
+      home: const JoinMatchPage(),
+      debugShowCheckedModeBanner: false,
+    );
+  }
+}
+
+class JoinMatchPage extends StatefulWidget {
+  const JoinMatchPage({Key? key}) : super(key: key);
+
+  @override
+  State<JoinMatchPage> createState() => _JoinMatchPageState();
+}
+
+class _JoinMatchPageState extends State<JoinMatchPage> {
+  final _codeController = TextEditingController();
+  final _playerController = TextEditingController();
+  bool _loading = false;
+  bool _autoNavigated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreSession();
+  }
+
+  Future<void> _restoreSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    final qp = Uri.base.queryParameters;
+    final code = (qp['code'] ?? prefs.getString('last_code') ?? '').trim();
+    final playerId = (qp['playerId'] ?? prefs.getString('last_player') ?? '').trim();
+
+    if (!mounted) return;
+
+    _codeController.text = code;
+    _playerController.text = playerId;
+
+    if (!_autoNavigated && code.isNotEmpty && playerId.isNotEmpty) {
+      _autoNavigated = true;
+      _goToGame(code, playerId);
+    }
+  }
+
+  Future<void> _saveSession(String code, String playerId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('last_code', code);
+    await prefs.setString('last_player', playerId);
+  }
+
+  Future<void> _clearSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('last_code');
+    await prefs.remove('last_player');
+  }
+
+  void _goToGame(String code, String playerId) {
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GamePlayPage(code: code, playerId: playerId),
+      ),
+    );
+  }
+
+  Future<void> _joinMatch() async {
+    final code = _codeController.text.trim();
+    final playerId = _playerController.text.trim();
+
+    if (code.isEmpty || playerId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Informe código e playerId')),
+      );
+      return;
+    }
+
+    setState(() => _loading = true);
+    try {
+      final response = await http.post(
+        Uri.parse('$API_URL/matches/join'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'code': code, 'playerId': playerId}),
+      );
+
+      if (!mounted) return;
+
+      if (response.statusCode == 200) {
+        await _saveSession(code, playerId);
+        _goToGame(code, playerId);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Falha ao entrar (${response.statusCode})')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Erro: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Player App'),
+        actions: [
+          IconButton(
+            onPressed: _clearSession,
+            icon: const Icon(Icons.logout),
+            tooltip: 'Limpar sessão salva',
+          ),
+        ],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TextField(
+                  controller: _codeController,
+                  decoration: const InputDecoration(labelText: 'Match Code'),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _playerController,
+                  decoration: const InputDecoration(labelText: 'Player ID (ex: p1/p2 ou nome)'),
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: _loading ? null : _joinMatch,
+                  child: Text(_loading ? 'Entrando...' : 'Join Match'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class GamePlayPage extends StatefulWidget {
+  final String code;
+  final String playerId;
+
+  const GamePlayPage({
+    Key? key,
+    required this.code,
+    required this.playerId,
+  }) : super(key: key);
+
+  @override
+  State<GamePlayPage> createState() => _GamePlayPageState();
+}
+
+class _GamePlayPageState extends State<GamePlayPage> {
+  io.Socket? _socket;
+  Map<String, dynamic>? _liveMatch;
+  late Future<Map<String, dynamic>> _matchState;
+  bool _sendingMove = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _matchState = _fetchMatchState();
+    _initSocket();
+  }
+
+  void _initSocket() {
+    _socket = io.io(
+      API_URL,
+      io.OptionBuilder().setTransports(['websocket']).disableAutoConnect().build(),
+    );
+
+    _socket!.connect();
+
+    _socket!.onConnect((_) {
+      _socket!.emit('join_match', {'code': widget.code, 'playerId': widget.playerId});
+    });
+
+    _socket!.on('match_update', (data) {
+      if (!mounted || data is! Map) return;
+      final map = Map<String, dynamic>.from(data);
+      if ((map['code'] ?? '').toString() == widget.code) {
+        setState(() => _liveMatch = map);
+      }
+    });
+
+    _socket!.on('match_deleted', (data) {
+      if (!mounted || data is! Map) return;
+      final code = (data['code'] ?? '').toString();
+      if (code == widget.code) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Partida excluída pelo administrador')),
+        );
+        _leaveMatch();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _socket?.dispose();
+    super.dispose();
+  }
+
+  Future<Map<String, dynamic>> _fetchMatchState() async {
+    final response = await http.get(Uri.parse('$API_URL/matches/${widget.code}/state'));
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw Exception('Falha ao carregar partida (${response.statusCode})');
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _matchState = _fetchMatchState();
+    });
+  }
+
+  Future<void> _makeMove(String move) async {
+    setState(() => _sendingMove = true);
+    try {
+      final response = await http.post(
+        Uri.parse('$API_URL/matches/move'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'code': widget.code,
+          'playerId': widget.playerId,
+          'move': move,
+        }),
+      );
+
+      if (!mounted) return;
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        await _refresh();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Jogada recusada (${response.statusCode})')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Erro: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _sendingMove = false);
+    }
+  }
+
+  Future<void> _leaveMatch() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('last_code');
+    await prefs.remove('last_player');
+
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const JoinMatchPage()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Game - ${widget.code} (${widget.playerId})'),
+        actions: [
+          IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh), tooltip: 'Atualizar'),
+          IconButton(onPressed: _leaveMatch, icon: const Icon(Icons.logout), tooltip: 'Trocar jogador'),
+        ],
+      ),
+      body: FutureBuilder<Map<String, dynamic>>(
+        future: _matchState,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(child: Text('Erro: ${snapshot.error}'));
+          }
+
+          final match = _liveMatch ?? (snapshot.data ?? {});
+          final status = match['status']?.toString() ?? '-';
+          final result = match['result'] as Map<String, dynamic>?;
+          final players = (match['players'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+          final moves = (match['moves'] as Map<String, dynamic>? ?? {});
+          final myMove = moves[widget.playerId]?.toString();
+
+          final playerIndex = players.indexOf(widget.playerId);
+          final scoreKey = playerIndex == 1 ? 'p2' : 'p1';
+          final score = result != null ? result[scoreKey] : null;
+
+          final canPlay = status == 'in_progress' && myMove == null && !_sendingMove;
+
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text('Status: $status', style: const TextStyle(fontSize: 18)),
+                  const SizedBox(height: 12),
+                  Text(
+                    players.isEmpty ? 'Jogadores: (nenhum)' : 'Jogadores: ${players.join(', ')}',
+                    style: const TextStyle(fontSize: 16),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    myMove == null ? 'Sua jogada: (ainda não enviada)' : 'Sua jogada: $myMove',
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton(
+                    onPressed: canPlay ? () => _makeMove('cooperate') : null,
+                    child: const Text('Cooperate'),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton(
+                    onPressed: canPlay ? () => _makeMove('betray') : null,
+                    child: const Text('Betray'),
+                  ),
+                  if (myMove != null && status == 'in_progress') ...[
+                    const SizedBox(height: 10),
+                    const Text('Você já jogou. Aguardando o outro jogador...'),
+                  ],
+                  if (result != null) ...[
+                    const SizedBox(height: 28),
+                    Text(
+                      'Resultado: você fez $score pontos!',
+                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

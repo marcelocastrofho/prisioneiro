@@ -1,0 +1,208 @@
+import express from 'express';
+import cors from 'cors';
+import bodyParser from 'body-parser';
+import { createServer } from 'http';
+import { Server } from 'socket.io';
+import { v4 as uuidv4 } from 'uuid';
+
+type Move = 'cooperate' | 'betray';
+type PlayerMoveMap = Record<string, Move>;
+
+type Match = {
+  id: string;
+  code: string;
+  players: string[];
+  moves: PlayerMoveMap;
+  result?: {
+    p1: number;
+    p2: number;
+    p1Move: Move;
+    p2Move: Move;
+  };
+  status: 'waiting' | 'in_progress' | 'finished';
+};
+
+const app = express();
+
+// CORS configurado para Flutter Web
+const allowedOriginPatterns = [
+  /^http:\/\/localhost(?::\d+)?$/,
+  /^http:\/\/127\.0\.0\.1(?::\d+)?$/,
+  /^http:\/\/192\.168\.\d+\.\d+(?::\d+)?$/,
+  /^http:\/\/10\.\d+\.\d+\.\d+(?::\d+)?$/,
+  /^http:\/\/172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+(?::\d+)?$/,
+];
+
+const corsOptions: cors.CorsOptions = {
+  origin: (origin, callback) => {
+    if (!origin) {
+      callback(null, true);
+      return;
+    }
+
+    const allowed = allowedOriginPatterns.some((pattern) => pattern.test(origin));
+    callback(allowed ? null : new Error(`Origin não permitida por CORS: ${origin}`), allowed);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization'],
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+  origin: ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:8080'],
+  methods: ['GET', 'POST', 'PUT', 'DELETE'],
+  credentials: true,
+}));
+
+app.use(bodyParser.json());
+
+const httpServer = createServer(app);
+const io = new Server(httpServer, { 
+  cors: { 
+    origin: ['http://localhost:3000', 'http://localhost:3001'],
+    methods: ['GET', 'POST'],
+  }
+});
+
+const matches = new Map<string, Match>();
+
+function genCode() {
+  return Math.random().toString(36).slice(2, 8).toUpperCase();
+}
+
+function payoff(p1: Move, p2: Move) {
+  if (p1 === 'cooperate' && p2 === 'cooperate') return { p1: 1, p2: 1 };
+  if (p1 === 'betray' && p2 === 'betray') return { p1: 2, p2: 2 };
+  if (p1 === 'betray' && p2 === 'cooperate') return { p1: 0, p2: 3 };
+  return { p1: 3, p2: 0 };
+}
+
+app.get('/health', (_req, res) => res.json({ ok: true }));
+
+app.post('/admin/matches', (_req, res) => {
+  const code = genCode();
+  const match: Match = {
+    id: uuidv4(),
+    code,
+    players: [],
+    moves: {},
+    status: 'waiting'
+  };
+  matches.set(code, match);
+  res.status(201).json(match);
+});
+
+app.get('/admin/matches', (_req, res) => {
+  res.json([...matches.values()]);
+});
+
+app.post('/matches/join', (req, res) => {
+  const { code, playerId } = req.body as { code: string; playerId: string };
+  const match = matches.get(code);
+  if (!match) return res.status(404).json({ error: 'Partida não encontrada' });
+
+  if (!match.players.includes(playerId)) {
+    if (match.players.length >= 2) return res.status(400).json({ error: 'Partida cheia' });
+    match.players.push(playerId);
+  }
+
+  match.status = match.players.length === 2 ? 'in_progress' : 'waiting';
+  io.to(code).emit('match_update', match);
+  return res.json(match);
+});
+
+app.post('/matches/move', (req, res) => {
+  const { code, playerId, move } = req.body as {
+    code?: string;
+    playerId?: string;
+    move?: string;
+  };
+
+  if (!code || !playerId || !move) {
+    return res.status(400).json({ error: 'code, playerId e move são obrigatórios' });
+  }
+
+  if (!['cooperate', 'betray'].includes(move)) {
+    return res.status(400).json({ error: 'move inválido' });
+  }
+
+  const match = matches.get(code);
+  if (!match) return res.status(404).json({ error: 'Partida não encontrada' });
+
+  if (!match.players.includes(playerId)) {
+    return res.status(403).json({ error: 'Jogador não faz parte da partida' });
+  }
+
+  if (match.status === 'finished') {
+    return res.status(409).json({ error: 'Partida já finalizada' });
+  }
+
+  if (match.moves[playerId]) {
+    return res.status(409).json({ error: 'Jogador já enviou jogada nesta rodada' });
+  }
+
+  match.moves[playerId] = move;
+
+  const [playerA, playerB] = match.players;
+  const moveA = playerA ? match.moves[playerA] : undefined;
+  const moveB = playerB ? match.moves[playerB] : undefined;
+
+  if (moveA && moveB) {
+    let p1Score: number;
+    let p2Score: number;
+
+    if (moveA === 'cooperate' && moveB === 'cooperate') {
+      p1Score = 3;
+      p2Score = 3;
+    } else if (moveA === 'betray' && moveB === 'betray') {
+      p1Score = 1;
+      p2Score = 1;
+    } else if (moveA === 'betray' && moveB === 'cooperate') {
+      p1Score = 5;
+      p2Score = 0;
+    } else {
+      p1Score = 0;
+      p2Score = 5;
+    }
+
+    match.result = { p1: p1Score, p2: p2Score };
+    match.status = 'finished';
+  }
+
+  io.to(code).emit('match_update', match);
+  return res.status(200).json(match);
+});
+
+
+app.delete('/admin/matches/:code', (req, res) => {
+  const { code } = req.params;
+
+  const match = matches.get(code);
+  if (!match) {
+    return res.status(404).json({ error: 'Partida não encontrada' });
+  }
+
+  matches.delete(code);
+  io.to(code).emit('match_deleted', { code });
+  return res.status(204).send();
+});
+
+app.get('/matches/:code/state', (req, res) => {
+  const match = matches.get(req.params.code);
+  if (!match) return res.status(404).json({ error: 'Partida não encontrada' });
+  res.json(match);
+});
+
+io.on('connection', (socket) => {
+  socket.on('watch_match', (code: string) => {
+    socket.join(code);
+    const match = matches.get(code);
+    if (match) socket.emit('match_update', match);
+  });
+});
+
+const port = Number(process.env.PORT || 8080);
+httpServer.listen(port, () => {
+  console.log(`Backend online na porta ${port}`);
+});

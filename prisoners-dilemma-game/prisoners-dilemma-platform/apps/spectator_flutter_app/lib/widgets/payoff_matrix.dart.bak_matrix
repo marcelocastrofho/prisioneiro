@@ -1,0 +1,90 @@
+// filepath: /Users/marcelogcastro/Desktop/FHO/2026/SIF093-Desenvolvimento_de_Aplicativos_em_Disp  - 7AB - Terca - LabC2  e Sexta - LabC4/prisioneiro/prisoners-dilemma-game/prisoners-dilemma-platform/apps/spectator_flutter_app/lib/widgets/payoff_matrix.dart
+import 'package:flutter/material.dart';
+
+class PayoffMatrix extends StatelessWidget {
+  final String? moveP1;
+  final String? moveP2;
+
+  const PayoffMatrix({super.key, this.moveP1, this.moveP2});
+
+  bool get _bothPlayed => moveP1 != null && moveP2 != null;
+
+  bool _isFinalCell(String rowMove, String colMove) {
+    return moveP1 == rowMove && moveP2 == colMove;
+  }
+
+  Color _cellColor(String rowMove, String colMove) {
+    if (_bothPlayed && _isFinalCell(rowMove, colMove)) {
+      return Colors.green.withValues(alpha: 0.35);
+    }
+
+    final p1Marked = moveP1 == rowMove;
+    final p2Marked = moveP2 == colMove;
+    if (p1Marked || p2Marked) {
+      return Colors.yellow.withValues(alpha: 0.35);
+    }
+
+    return Colors.white;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget cell(String top, String bottom, String rowMove, String colMove) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: _cellColor(rowMove, colMove),
+          border: Border.all(color: Colors.black26),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(top, style: const TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            Text(bottom),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Matriz de payoff', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Table(
+          columnWidths: const {0: IntrinsicColumnWidth()},
+          children: [
+            const TableRow(children: [
+              SizedBox(),
+              Padding(
+                padding: EdgeInsets.all(8.0),
+                child: Center(child: Text('P2: CALA', style: TextStyle(fontWeight: FontWeight.bold))),
+              ),
+              Padding(
+                padding: EdgeInsets.all(8.0),
+                child: Center(child: Text('P2: FALA', style: TextStyle(fontWeight: FontWeight.bold))),
+              ),
+            ]),
+            TableRow(children: [
+              const Padding(
+                padding: EdgeInsets.all(8.0),
+                child: Center(child: Text('P1: CALA', style: TextStyle(fontWeight: FontWeight.bold))),
+              ),
+              cell('P1: 3 pts', 'P2: 3 pts', 'cooperate', 'cooperate'),
+              cell('P1: 0 pts', 'P2: 5 pts', 'cooperate', 'betray'),
+            ]),
+            TableRow(children: [
+              const Padding(
+                padding: EdgeInsets.all(8.0),
+                child: Center(child: Text('P1: FALA', style: TextStyle(fontWeight: FontWeight.bold))),
+              ),
+              cell('P1: 5 pts', 'P2: 0 pts', 'betray', 'cooperate'),
+              cell('P1: 1 pt', 'P2: 1 pt', 'betray', 'betray'),
+            ]),
+          ],
+        ),
+      ],
+    );
+  }
+}
