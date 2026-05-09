@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Backend for the Prisoner's Dilemma game",
   "main": "src/app.ts",
+  "type": "module",
   "scripts": {
     "start": "ts-node src/app.ts",
     "build": "tsc",
